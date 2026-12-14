@@ -4,7 +4,6 @@ import java.io.Closeable;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -42,8 +41,7 @@ public class GuardianDataManager implements Closeable {
 
     private void initDatabase() {
         try {
-            Files.createDirectories(dataFolder);
-            connection = DriverManager.getConnection("jdbc:sqlite:" + dataFolder.resolve("guardian.db").toAbsolutePath());
+            connection = SqliteConnections.open(dataFolder, "guardian.db");
             try (Statement stmt = connection.createStatement()) {
                 stmt.execute("""
                         CREATE TABLE IF NOT EXISTS guardian_block_log (

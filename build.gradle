@@ -1,7 +1,7 @@
 plugins {
     id 'java-library'
     id 'maven-publish'
-    id 'net.neoforged.moddev' version '2.0.141'
+    id 'net.neoforged.moddev' version '2.0.147'
     id 'idea'
 }
 
@@ -20,10 +20,15 @@ def dashTargets = [
         '1.21.8' : [minecraft: '1.21.8',  minecraftRange: '[1.21.8,1.21.9)',   neo: '21.8.54',      neoRange: '[21.8,21.9)',       java: 21],
         '1.21.9' : [minecraft: '1.21.9',  minecraftRange: '[1.21.9,1.21.10)',  neo: '21.9.16-beta', neoRange: '[21.9,21.10)',      java: 21],
         '1.21.10': [minecraft: '1.21.10', minecraftRange: '[1.21.10,1.21.11)', neo: '21.10.64',     neoRange: '[21.10,21.11)',     java: 21],
-        '1.21.11': [minecraft: '1.21.11', minecraftRange: '[1.21.11,1.21.12)', neo: '21.11.45',     neoRange: '[21.11,21.12)',     java: 21],
-        '26.2'   : [minecraft: '26.2',    minecraftRange: '[26.2,26.3)',       neo: '26.2.0.75',    neoRange: '[26.2,26.3)',       java: 25]
+        '1.21.11': [minecraft: '1.21.11', minecraftRange: '[1.21.11,1.21.12)', neo: '21.11.48',     neoRange: '[21.11,21.12)',     java: 21],
+        // NeoForge only published betas for 26.1 and 26.1.1; 26.1.2 has a stable line.
+        '26.1'   : [minecraft: '26.1',    minecraftRange: '[26.1,26.1.1)',     neo: '26.1.0.19-beta', neoRange: '[26.1.0,26.1.1)', java: 25],
+        '26.1.1' : [minecraft: '26.1.1',  minecraftRange: '[26.1.1,26.1.2)',   neo: '26.1.1.15-beta', neoRange: '[26.1.1,26.1.2)', java: 25],
+        '26.1.2' : [minecraft: '26.1.2',  minecraftRange: '[26.1.2,26.2)',     neo: '26.1.2.122',   neoRange: '[26.1.2,26.2)',     java: 25],
+        '26.2'   : [minecraft: '26.2',    minecraftRange: '[26.2,26.3)',       neo: '26.2.0.93',    neoRange: '[26.2,26.3)',       java: 25],
+        '26.3'   : [minecraft: '26.3',    minecraftRange: '[26.3,26.4)',       neo: '26.3.0.84',    neoRange: '[26.3,26.4)',       java: 25]
 ]
-def dashTargetName = providers.gradleProperty('dash_target').orElse('26.2').get()
+def dashTargetName = providers.gradleProperty('dash_target').orElse('26.3').get()
 def dashTarget = dashTargets[dashTargetName]
 if (dashTarget == null) {
     throw new GradleException("Unsupported Dash target '${dashTargetName}'. Available targets: ${dashTargets.keySet().join(', ')}")
@@ -144,7 +149,7 @@ if (dashTargetName.startsWith('1.21') && dashTargetName != '1.21.11') {
         dependsOn generateLegacyCompatSources
     }
 }
-if (dashTargetName == '1.21.11') {
+if (dashTargetName in ['1.21.11', '26.1', '26.1.1']) {
     def generate12111CompatSources = tasks.register('generate12111CompatSources', Sync) {
         inputs.file('build.gradle')
         from('src/main/java')
@@ -192,12 +197,12 @@ repositories {
 }
 
 dependencies {
-    implementation("org.xerial:sqlite-jdbc:3.53.1.0")
-    runtimeOnly("org.xerial:sqlite-jdbc:3.53.1.0")
+    implementation("org.xerial:sqlite-jdbc:3.55.0.0")
+    runtimeOnly("org.xerial:sqlite-jdbc:3.55.0.0")
     testImplementation("com.google.code.gson:gson:2.14.0")
     testRuntimeOnly("org.slf4j:slf4j-api:2.0.17")
 
-    jarJar("org.xerial:sqlite-jdbc:3.53.1.0")
+    jarJar("org.xerial:sqlite-jdbc:3.55.0.0")
 }
 
 configurations.configureEach {

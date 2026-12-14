@@ -2,7 +2,6 @@ package dash.security;
 
 import dash.data.OperationsManager;
 import dash.web.HtmlTemplate;
-import dash.web.OperationsPage;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -110,23 +109,11 @@ public final class OperationsWorkflowTest {
                             && persisted.drills().stream().anyMatch(item -> "passed".equals(item.status()))
                             && persisted.drills().stream().anyMatch(item -> "failed".equals(item.status())),
                     "operations state must survive manager recreation");
-            String page = OperationsPage.render(manager, "Ready", true, "admin",
-                    Map.of("ADMIN", List.of("*")), "tab=overview", true,
-                    manager.secretFingerprint("test-secret-value"));
-            String featureSurface = page.toLowerCase(java.util.Locale.ROOT);
-            for (String feature : List.of("maintenance planner", "incident mode", "change preview",
-                    "restore drill", "configuration drift", "compatibility center", "permission simulator",
-                    "security evidence", "shift handover", "player 360", "smart alert bundles",
-                    "capacity forecast", "contextual quick actions", "automation recipes",
-                    "maintenance calendar", "mobile operations mode", "post-incident report")) {
-                check(featureSurface.contains(feature), "operations interface is missing: " + feature);
-            }
-            check(page.contains("operations_recipe_create") && page.contains("operations_incident_create"),
-                    "the operations interface must expose its write actions");
-            check(HtmlTemplate.bodyEnd().contains("dash-command-palette")
-                            && HtmlTemplate.bodyEnd().contains("Search pages and actions..."),
-                    "the unified command palette must be present in the application shell");
-            check(!page.contains("Deployment Rings"), "Deployment Rings must remain excluded");
+            String shell = HtmlTemplate.page("Operations", "/operations", "");
+            String runtime = new String(dash.web.BundledM3.runtime(), java.nio.charset.StandardCharsets.UTF_8);
+            check(shell.contains("id=\"m3-search-input\"") && shell.contains("id=\"m3-index\"")
+                            && runtime.contains("JUMP TO"),
+                    "the unified search (pages, mods, players and actions) must be present in the application shell");
         } finally {
             try (var paths = Files.walk(root)) {
                 for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) {

@@ -33,6 +33,8 @@ public class ScheduledTaskManager {
 
     public static final String TYPE_BROADCAST = "broadcast";
     public static final String TYPE_COMMAND = "command";
+    public static final int MAX_PAYLOAD_LENGTH = 256;
+    public static final int MAX_TASKS = 100;
 
     public ScheduledTaskManager(MinecraftServer server, Path dataFolder) {
         this.server = server;
@@ -58,6 +60,12 @@ public class ScheduledTaskManager {
                         created_at INTEGER NOT NULL
                     )
                 """);
+                try {
+                    // Remembers the last run, so a restart does not push the next run a whole interval into the future.
+                    stmt.execute("ALTER TABLE scheduled_tasks ADD COLUMN last_run INTEGER NOT NULL DEFAULT 0");
+                } catch (SQLException alreadyThere) {
+                    // Column exists already.
+                }
             }
         } catch (SQLException e) {
             logger.error("ScheduledTask DB init failed: {}", e.getMessage());
@@ -89,10 +97,15 @@ public class ScheduledTaskManager {
         String normalizedPayload = payload == null ? "" : payload.trim();
         if ((!TYPE_BROADCAST.equals(normalizedType) && !TYPE_COMMAND.equals(normalizedType))
                 || intervalMinutes < 1 || intervalMinutes > 10080
-                || normalizedPayload.isBlank()) {
+                || normalizedPayload.isBlank()
+                || normalizedPayload.length() > MAX_PAYLOAD_LENGTH
+                || dash.security.InputRules.hasControlChars(normalizedPayload)) {
             return -1;
         }
 
+        if (getAllTasks().size() >= MAX_TASKS) {
+            return -1;
+        }
         int id = -1;
         try (PreparedStatement stmt = connection.prepareStatement(
                 "INSERT INTO scheduled_tasks (task_type, interval_minutes, payload, enabled, created_at) VALUES (?, ?, ?, ?, ?)",
@@ -164,23 +177,53 @@ public class ScheduledTaskManager {
     /** Schedule a repeating timer. Execution is dispatched to the server main thread. */
     private void scheduleTask(ScheduledTask task) {
         cancelTask(task.id());
-        long intervalMinutes = task.intervalMinutes();
+        long intervalMillis = task.intervalMinutes() * 60_000L;
+        long now = System.currentTimeMillis();
+        long lastRun = loadLastRun(task.id());
+        long base = lastRun > 0 ? lastRun : task.createdAt();
+        long waitMillis = base + intervalMillis - now;
+        // Continue the schedule across restarts; a run that came due while the server was off happens one minute
+        // after startup instead of a full interval later.
+        long initialMillis = waitMillis <= 0 ? 60_000L : Math.min(intervalMillis, Math.max(1_000L, waitMillis));
         ScheduledFuture<?> future = executor.scheduleAtFixedRate(
                 () -> server.execute(() -> executeTask(task)),
-                intervalMinutes, intervalMinutes, TimeUnit.MINUTES);
+                initialMillis, intervalMillis, TimeUnit.MILLISECONDS);
         runningTasks.put(task.id(), future);
+    }
+
+    private long loadLastRun(int taskId) {
+        try (PreparedStatement stmt = connection.prepareStatement("SELECT last_run FROM scheduled_tasks WHERE id = ?")) {
+            stmt.setInt(1, taskId);
+            ResultSet rs = stmt.executeQuery();
+            return rs.next() ? rs.getLong(1) : 0L;
+        } catch (SQLException e) {
+            return 0L;
+        }
+    }
+
+    private void storeLastRun(int taskId) {
+        try (PreparedStatement stmt = connection.prepareStatement("UPDATE scheduled_tasks SET last_run = ? WHERE id = ?")) {
+            stmt.setLong(1, System.currentTimeMillis());
+            stmt.setInt(2, taskId);
+            stmt.executeUpdate();
+        } catch (SQLException ignored) {
+            // The schedule still runs; only the restart bookkeeping is lost.
+        }
     }
 
     /** Execute the task action on the server main thread. */
     private void executeTask(ScheduledTask task) {
+        storeLastRun(task.id());
+        // The task text is operator input: it is logged as data, never read for an actor ("SYSTEM" is explicit).
         switch (task.taskType()) {
             case TYPE_BROADCAST -> {
                 server.getPlayerList().broadcastSystemMessage(Component.literal(task.payload()), false);
-                dash.WebActionLogger.log("SCHEDULED_BROADCAST", task.payload());
+                dash.WebActionLogger.log("SCHEDULED_BROADCAST", "task=" + task.id() + " text=" + task.payload(), "SYSTEM", "");
             }
             case TYPE_COMMAND -> {
                 server.getCommands().performPrefixedCommand(server.createCommandSourceStack(), task.payload());
-                dash.WebActionLogger.log("SCHEDULED_COMMAND", task.payload());
+                dash.WebActionLogger.log("SCHEDULED_COMMAND", "task=" + task.id() + " command="
+                        + dash.security.ConsoleCommandPolicy.maskForLog(task.payload()), "SYSTEM", "");
             }
             default -> logger.warn("Unknown scheduled task type: {}", task.taskType());
         }

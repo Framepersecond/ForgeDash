@@ -76,13 +76,28 @@ public class FabricDash {
         setDefaultIfAbsent("bridge.enabled", "true");
         setDefaultIfAbsent("bridge.secret", "");
         setDefaultIfAbsent("bridge.master_url", "");
-        setDefaultIfAbsent("beta.enabled", "false");
         setDefaultIfAbsent("server-ip", "");
         setDefaultIfAbsent("ssl-enabled", "false");
         setDefaultIfAbsent("panel-url", "");
         setDefaultIfAbsent("report-url", "");
         setDefaultIfAbsent("proxy.trust-forwarded-headers", "false");
+        setDefaultIfAbsent("proxy.client-ip", "auto");
+        setDefaultIfAbsent("public-site.enabled", "false");
+        setDefaultIfAbsent("public-site.port", "8081");
+        setDefaultIfAbsent("public-site.bind", "127.0.0.1");
+        setDefaultIfAbsent("public-site.also-on-panel", "false");
+        setDefaultIfAbsent("public-site.title", "");
+        setDefaultIfAbsent("public-site.tagline", "");
+        setDefaultIfAbsent("public-site.base-url", "");
         setDefaultIfAbsent("discord.webhook_url", "");
+        setDefaultIfAbsent("autopilot.mode", "SUGGEST");
+        setDefaultIfAbsent("autopilot.min-confidence", "90");
+        setDefaultIfAbsent("autopilot.max-actions-per-day", "3");
+        setDefaultIfAbsent("autopilot.cooldown-minutes", "15");
+        setDefaultIfAbsent("autopilot.allow-restart", "false");
+        setDefaultIfAbsent("autopilot.quiet-hours", "");
+        setDefaultIfAbsent("autopilot.reject-snooze", "24h");
+        setDefaultIfAbsent("notifications.ingame.autopilot", "true");
         setDefaultIfAbsent("updater.github-repo", "Framepersecond/ForgeDash");
         setDefaultIfAbsent("updater.asset-keyword", "forgedash");
         migrateDefaultValue("updater.github-repo",
@@ -92,6 +107,7 @@ public class FabricDash {
                 List.of("fabricdash", "neoforge"),
                 "forgedash");
         ensureSecureBridgeSecret();
+        migrateBetaFlags();
         config.save();
         FilePermissions.ownerReadWrite(getConfigDir().resolve("config.yml"));
 
@@ -111,10 +127,27 @@ public class FabricDash {
         NeoForge.EVENT_BUS.addListener(this::onServerTick);
         NeoForge.EVENT_BUS.addListener(this::onPlayerJoin);
         NeoForge.EVENT_BUS.addListener(this::onPlayerQuit);
+        NeoForge.EVENT_BUS.addListener(this::onChat);
+        NeoForge.EVENT_BUS.addListener(this::onCommand);
         NeoForge.EVENT_BUS.addListener(GuardianForgeEvents::onBlockBreak);
         NeoForge.EVENT_BUS.addListener(GuardianForgeEvents::onBlockPlace);
         NeoForge.EVENT_BUS.addListener(GuardianForgeEvents::onContainerOpen);
         NeoForge.EVENT_BUS.addListener(GuardianForgeEvents::onContainerClose);
+    }
+
+    /**
+     * Intelligence, Maintenance and Guardian left the beta in 5.0. Installs that never opted in had them switched off
+     * only because of the beta gate, so switch them on once (except for the minimal setup profile) and drop the key.
+     */
+    private void migrateBetaFlags() {
+        if (!config.contains("beta.enabled")) return;
+        boolean minimal = "minimal".equals(config.getString("setup.profile", "full"));
+        if (!minimal && !config.getBoolean("beta.enabled", false)) {
+            for (String id : new String[]{"intelligence", "maintenance", "guardian"}) {
+                config.set("features." + id + ".enabled", true);
+            }
+        }
+        config.set("beta.enabled", null);
     }
 
     private void ensureSecureBridgeSecret() {
@@ -148,6 +181,49 @@ public class FabricDash {
                     player.getName().getString(),
                     extractPlayerIp(player.connection));
         }
+        if (event.getEntity() instanceof ServerPlayer player) {
+            ModOperations.onPlayerJoin(player);
+        }
+    }
+
+    /** Chat moderation: NeoForge lets the listener cancel the message and rewrite its text. */
+    private void onChat(net.neoforged.neoforge.event.ServerChatEvent event) {
+        ModChatModeration moderation = ModOperations.chatModeration();
+        if (moderation == null) {
+            return;
+        }
+        String text = event.getRawText();
+        dash.chatmod.ChatEngine.Verdict verdict = moderation.check(event.getPlayer(), text, false);
+        if (verdict == null) {
+            return;
+        }
+        if (!verdict.allowed()) {
+            event.setCanceled(true);
+        } else if (verdict.changed(text)) {
+            event.setMessage(ModChatModeration.literal(verdict.text()));
+        }
+    }
+
+    /** The optional command filter: a command whose chat text is blocked or would be censored is cancelled (no rewrite for commands). */
+    private void onCommand(net.neoforged.neoforge.event.CommandEvent event) {
+        ModChatModeration moderation = ModOperations.chatModeration();
+        if (moderation == null || !moderation.filterCommands()) {
+            return;
+        }
+        try {
+            ServerPlayer player = event.getParseResults().getContext().getSource().getPlayer();
+            String line = event.getParseResults().getReader().getString();
+            String text = player == null ? null : moderation.commandText(line.startsWith("/") ? line : "/" + line);
+            if (text == null) {
+                return;
+            }
+            dash.chatmod.ChatEngine.Verdict verdict = moderation.check(player, text, true);
+            if (verdict != null && (!verdict.allowed() || verdict.changed(text))) {
+                event.setCanceled(true);
+            }
+        } catch (RuntimeException ex) {
+            // never break a command because of the filter
+        }
     }
 
     private void onPlayerQuit(PlayerEvent.PlayerLoggedOutEvent event) {
@@ -163,6 +239,12 @@ public class FabricDash {
 
     private void onServerStarted(MinecraftServer minecraftServer) {
         server = minecraftServer;
+
+        // Publish the read-only API as soon as the server exists. This is
+        // independent of the HTTP API, so other mods can integrate in process
+        // without any network surface being opened.
+        dash.api.DashApiProvider.install(new dash.api.ModReadApi());
+        dash.rotation.WebhookStore.Holder.install(ModWebhookStore.INSTANCE);
         scheduler = Executors.newScheduledThreadPool(2, r -> {
             Thread t = new Thread(r, "ForgeDash-Scheduler");
             t.setDaemon(true);
@@ -191,11 +273,25 @@ public class FabricDash {
         WebActionLogger.setAuditManager(auditDataManager);
         WebActionLogger.setDiscordWebhookManager(discordWebhookManager);
 
+        // The internal Dash AI is gone: remove its stored provider key once (and leave one audit line).
+        java.util.List<String> removedAiFiles = dash.mcp.LegacyAiCleanup.removeProviderSecrets(getDataDir());
+        if (!removedAiFiles.isEmpty()) {
+            WebActionLogger.log("AI_REMOVED", dash.mcp.LegacyAiCleanup.auditDetail(removedAiFiles));
+        }
+        if (config.getSectionKeys("features").contains("ai")) {
+            config.set("features.ai", null);
+            config.save();
+        }
+
         statsCollector = new StatsCollector();
         statsCollector.start();
 
         webServer = new AdminWebServer(minecraftServer, webPort);
         webServer.start();
+        // The Autopilot is optional: if it cannot start, the panel keeps running (the endpoints then answer 503).
+        webServer.startAutopilot();
+        // Feature modules (dash.feature) start last: their routes are already mounted, their jobs get a running panel.
+        webServer.startFeatures();
 
         startUpdaterSchedule();
 
@@ -211,32 +307,74 @@ public class FabricDash {
     }
 
     private void onServerStopping(MinecraftServer minecraftServer) {
-        if (scheduledTaskManager != null) scheduledTaskManager.close();
-        if (auditDataManager != null) auditDataManager.close();
-        if (globalSettingsManager != null) globalSettingsManager.close();
-        if (guardianDataManager != null) guardianDataManager.close();
-        if (backupManager != null) backupManager.stop();
-        if (playerDataManager != null) playerDataManager.close();
-        if (statsCollector != null) statsCollector.stop();
-        if (webServer != null) webServer.stop();
+        // Stop the web panel first. If any later step throws, the HTTP server must not stay online as a zombie that
+        // still accepts connections but can no longer answer them. Every step is isolated for the same reason.
+        shutdownStep("feature modules", () -> {
+            if (webServer != null) webServer.stopFeatures();
+        });
+        shutdownStep("autopilot", () -> {
+            if (webServer != null) webServer.stopAutopilot();
+        });
+        shutdownStep("web server", () -> {
+            if (webServer != null) webServer.stop();
+        });
+        // Withdraw the API, so integrations stop seeing a handle bound to a
+        // server that is going away.
+        shutdownStep("api", dash.api.DashApiProvider::uninstall);
+        shutdownStep("webhook store", () -> dash.rotation.WebhookStore.Holder.uninstall(ModWebhookStore.INSTANCE));
+        shutdownStep("scheduled tasks", () -> {
+            if (scheduledTaskManager != null) scheduledTaskManager.close();
+        });
+        shutdownStep("player data", () -> {
+            if (playerDataManager != null) playerDataManager.close();
+        });
+        shutdownStep("audit data", () -> {
+            if (auditDataManager != null) auditDataManager.close();
+        });
+        shutdownStep("global settings", () -> {
+            if (globalSettingsManager != null) globalSettingsManager.close();
+        });
+        shutdownStep("guardian data", () -> {
+            if (guardianDataManager != null) guardianDataManager.close();
+        });
+        shutdownStep("backups", () -> {
+            if (backupManager != null) backupManager.stop();
+        });
+        shutdownStep("stats", () -> {
+            if (statsCollector != null) statsCollector.stop();
+        });
+        shutdownStep("updater schedule", this::stopUpdaterSchedule);
+        shutdownStep("scheduler", () -> {
+            if (scheduler != null) {
+                scheduler.shutdownNow();
+            }
+        });
 
-        stopUpdaterSchedule();
-        if (scheduler != null) {
-            scheduler.shutdownNow();
-        }
+        // Apply any staged update: replace the running jar with the staged file.
+        shutdownStep("staged update", () -> {
+            if (githubUpdater != null) {
+                githubUpdater.applyUpdateOnShutdown();
+            }
+        });
 
-        if (githubUpdater != null) {
-            githubUpdater.applyUpdateOnShutdown();
-        }
-
-        if (discordWebhookManager != null) {
-            discordWebhookManager.dispatchEmbed(
-                    DiscordWebhookManager.EVENT_SERVER_START_STOP,
-                    "Server Stopped", "The Minecraft server has been shut down.", 0xF43F5E);
-        }
+        shutdownStep("discord notice", () -> {
+            if (discordWebhookManager != null) {
+                discordWebhookManager.dispatchEmbed(
+                        DiscordWebhookManager.EVENT_SERVER_START_STOP,
+                        "Server Stopped", "The Minecraft server has been shut down.", 0xF43F5E);
+            }
+        });
 
         LOGGER.info("ForgeDash Admin stopped");
         server = null;
+    }
+
+    private static void shutdownStep(String name, Runnable step) {
+        try {
+            step.run();
+        } catch (Throwable ex) {
+            LOGGER.warn("Shutdown step '{}' failed: {}", name, ex.toString());
+        }
     }
 
     private void logStartupBetaBanner() {
@@ -274,9 +412,11 @@ public class FabricDash {
         stopUpdaterSchedule();
         if (githubUpdater == null || !githubUpdater.isEnabled()) return;
 
-        long intervalMinutes = 120L;
+        // Default interval comes from updater.check-interval-hours (1-168, default 2); the panel's saved interval wins.
+        long defaultMinutes = githubUpdater.checkIntervalHours() * 60L;
+        long intervalMinutes = defaultMinutes;
         if (globalSettingsManager != null) {
-            String raw = globalSettingsManager.getGlobalSetting("update_interval_minutes", "120");
+            String raw = globalSettingsManager.getGlobalSetting("update_interval_minutes", String.valueOf(defaultMinutes));
             try {
                 intervalMinutes = Long.parseLong(raw);
             } catch (NumberFormatException ignored) {
@@ -284,8 +424,9 @@ public class FabricDash {
         }
         intervalMinutes = Math.max(20L, Math.min(10080L, intervalMinutes));
 
+        // Shortly after startup, then every interval: an operator who restarts rarely still learns about releases early.
         updaterFuture = scheduler.scheduleAtFixedRate(this::runUpdaterScan,
-                intervalMinutes, intervalMinutes, TimeUnit.MINUTES);
+                2L, intervalMinutes, TimeUnit.MINUTES);
         LOGGER.info("[Updater] Scheduled update scan every {} minutes.", intervalMinutes);
     }
 
@@ -450,6 +591,21 @@ public class FabricDash {
 
     public static StatsCollector getStatsCollector() {
         return statsCollector;
+    }
+
+    private static dash.api.ApiKeyStore apiKeyStore;
+
+    /**
+     * The read-only API key store, created on first use.
+     *
+     * <p>Deliberately a single instance: the store serialises its own writes,
+     * so two instances over the same file could interleave and lose a key.
+     */
+    public static dash.api.ApiKeyStore getApiKeyStore() {
+        if (apiKeyStore == null) {
+            apiKeyStore = dash.api.ApiKeyStore.forFile(getDataDir().resolve("api-keys.txt"));
+        }
+        return apiKeyStore;
     }
 
     public static PlayerDataManager getPlayerDataManager() {

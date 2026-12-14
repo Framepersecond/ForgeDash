@@ -1,6 +1,5 @@
 package dash.security;
 
-import dash.ai.AiSecurityTest;
 import dash.data.BackupManager;
 import dash.web.DashDoctorPage;
 import dash.web.HtmlTemplate;
@@ -43,12 +42,43 @@ public final class SecurityUtilitiesTest {
         testEnglishAndSpanishInterfaces();
         OperationsWorkflowTest.run();
         IntelligenceWorkflowTest.run();
-        AiSecurityTest.run();
+        AutopilotEngineTest.run();
+        AutopilotExtrasTest.run();
+        AutopilotWebTest.run();
+        FeatureModuleTest.run();
+        FixesSecurityTest.run();
+        dash.api.ReadApiSecurityTest.run();
+        ApiTokensTest.run();
+        McpAccessTest.run();
+        TwoFactorTest.run();
+        SessionsTest.run();
+        PanelAccessTest.run();
+        AuditChainTest.run();
+        SecretRotationTest.run();
+        PluginUpdatesTest.run();
+        RestartTest.run();
+        MaintenanceTest.run();
+        LagDetectiveTest.run();
+        OffsiteTest.run();
+        OffsiteServiceTest.run();
+        ModUpdateSupportTest.run();
+        ChatModerationTest.run();
+        GdprTest.run();
+        LoginAlertsTest.run();
+        SecurityCheckTest.run();
+        CommunityTest.run();
+        UptimeStripTest.run();
+        BackupDiffTest.run();
+        PublicSiteTest.run();
+        FollowupTest.run();
+        QolFeaturesTest.run();
         System.out.println("Dash security utility tests passed.");
     }
 
     private static void testGuardrailChallengeContract() {
-        String scripts = HtmlTemplate.bodyEnd();
+        String scripts = new String(dash.web.BundledM3.runtime(), StandardCharsets.UTF_8);
+        check(HtmlTemplate.head("Contract").contains(dash.web.BundledM3.RUNTIME_PATH),
+                "every page must load the shell runtime that carries the mutation contract");
         check(scripts.contains("X-Dash-Reason-Required"),
                 "mutation requests must recognize the guardrail reason challenge header");
         check(scripts.contains("body.set('reason',reason)"),
@@ -315,12 +345,54 @@ public final class SecurityUtilitiesTest {
         String options = dash.web.I18n.optionsHtml("es-MX");
         check(options.contains("value=\"en\""), "English must be selectable in every dashboard");
         check(options.contains("value=\"es\" selected"), "Spanish locale variants must select Spanish");
+        check(options.contains("value=\"zh-tw\"") && options.contains("value=\"auto\""),
+                "the picker must offer Traditional Chinese and the browser-language option");
+        check("zh-tw".equals(dash.web.I18n.normalize("zh-Hant-HK")) && "pt".equals(dash.web.I18n.normalize("pt_BR"))
+                && "en".equals(dash.web.I18n.normalize("xx")), "language codes must normalize to supported codes");
+        check("de".equals(dash.web.I18n.fromAcceptLanguage("fr;q=0.4, de-AT,en;q=0.2"))
+                && "de".equals(dash.web.I18n.resolve("auto", null, "de-DE,de;q=0.9"))
+                && "ja".equals(dash.web.I18n.resolve("auto", "a=b; dash_lang=ja", "de"))
+                && "es".equals(dash.web.I18n.resolve("es", "dash_lang=ja", "de")),
+                "language must resolve from the saved choice, then the cookie, then Accept-Language");
         String spanish = dash.web.I18n.translatorScript("es");
-        check(spanish.contains("IA de Dash"), "Spanish must translate the Dash AI workspace");
-        check(spanish.contains("Estado de entrega"), "Spanish must translate notification delivery health");
-        check(spanish.contains("Propuestas del agente"), "Spanish must translate agentic proposal controls");
+        check(spanish.contains("window.__dashLang=\"es\"") && spanish.contains(dash.web.I18n.dictionaryPath("es"))
+                && spanish.contains(dash.web.I18n.runtimePath()), "a translated page must load the runtime and its dictionary");
+        String pack = new String(dash.web.I18n.dictionaryForPath(dash.web.I18n.dictionaryPath("es")), StandardCharsets.UTF_8);
+        check(pack.contains("Estado de entrega"), "Spanish must translate notification delivery health");
         String english = dash.web.I18n.translatorScript("en-GB");
-        check(english.contains("window.__dashLang=\"en\""), "English locale variants must normalize to English");
+        check(english.contains("window.__dashLang=\"en\"") && !english.contains("/assets/i18n/"),
+                "English locale variants must normalize to English and need no dictionary");
+        check(dash.web.I18n.runtime().length > 0, "the language runtime must be bundled");
+        for (String code : dash.web.I18n.SUPPORTED.keySet()) {
+            if ("en".equals(code)) continue;
+            String body = new String(dash.web.I18n.dictionaryForPath(dash.web.I18n.dictionaryPath(code)), StandardCharsets.UTF_8);
+            check(body.length() > 1000, "language " + code + " must ship a dictionary");
+            checkDictionaryPlaceholders(code, body);
+        }
+    }
+
+    /** Every {0}-style placeholder of a dictionary key must survive in its translation, or the page would show gaps. */
+    private static void checkDictionaryPlaceholders(String code, String javascript) {
+        int start = javascript.indexOf('{');
+        int end = javascript.lastIndexOf('}');
+        String json = javascript.substring(start, end + 1);
+        java.util.regex.Matcher entry = java.util.regex.Pattern.compile("\"((?:[^\"\\\\]|\\\\.)*)\":\"((?:[^\"\\\\]|\\\\.)*)\"").matcher(json);
+        java.util.regex.Pattern ph = java.util.regex.Pattern.compile("\\{\\d\\}");
+        int count = 0;
+        while (entry.find()) {
+            count++;
+            java.util.List<String> a = new java.util.ArrayList<>();
+            java.util.List<String> b = new java.util.ArrayList<>();
+            java.util.regex.Matcher m = ph.matcher(entry.group(1));
+            while (m.find()) a.add(m.group());
+            m = ph.matcher(entry.group(2));
+            while (m.find()) b.add(m.group());
+            java.util.Collections.sort(a);
+            java.util.Collections.sort(b);
+            check(a.equals(b), code + " translation must keep the placeholders of: " + entry.group(1));
+            check(!entry.group(2).isBlank(), code + " translation must not be empty for: " + entry.group(1));
+        }
+        check(count > 50, "language " + code + " must contain translations");
     }
 
     private static byte[] zipEntry(String name, String content) throws Exception {

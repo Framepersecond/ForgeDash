@@ -1,7 +1,6 @@
 package dash.security;
 
 import dash.data.IntelligenceManager;
-import dash.web.BundledStyles;
 import dash.web.IntelligencePage;
 
 import java.nio.charset.StandardCharsets;
@@ -419,10 +418,9 @@ public final class IntelligenceWorkflowTest {
                     true, true, "admin", 0L, List.of(), metrics, null, null));
         }
         String html = surface.toString();
-        check(BundledStyles.css().length > 50_000,
-                "the precompiled dashboard stylesheet must be bundled in the release artifact");
-        check(html.contains("href=\"/assets/dash-4.3.css\"") && !html.contains("cdn.tailwindcss.com"),
-                "dashboard pages must use the local production stylesheet instead of Tailwind's runtime compiler");
+        check(html.contains(dash.web.BundledM3.STYLE_PATH) && !html.contains("cdn.tailwindcss.com")
+                        && !html.contains("cdn.jsdelivr.net/npm/chart.js"),
+                "dashboard pages must use the local M3 stylesheet only (no Tailwind bundle, runtime compiler or Chart.js)");
         check(html.contains("remember();layer.classList.remove('hidden')")
                         && html.contains("Max-Age=31536000")
                         && html.contains("SameSite=Lax"),

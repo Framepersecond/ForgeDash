@@ -18,6 +18,7 @@ public class PlayerDataManager {
     private static final Logger logger = LoggerFactory.getLogger(PlayerDataManager.class);
     private final Path dataFolder;
     private Connection connection;
+    private volatile boolean closing;
     private final ConcurrentHashMap<UUID, Long> sessionStartTimes = new ConcurrentHashMap<>();
 
     public PlayerDataManager(Path dataFolder) {
@@ -77,6 +78,7 @@ public class PlayerDataManager {
     }
 
     public void close() {
+        closing = true;
         if (FabricDash.getServer() != null) {
             for (ServerPlayer p : FabricDash.getServer().getPlayerList().getPlayers()) {
                 recordPlayerLeave(p.getUUID(), p.getName().getString());
@@ -141,7 +143,7 @@ public class PlayerDataManager {
         long now = System.currentTimeMillis();
         long sessionDuration = now - joinTime;
 
-        CompletableFuture.runAsync(() -> {
+        Runnable leaveWrite = () -> {
             try {
                 try (PreparedStatement stmt = connection.prepareStatement(
                         "UPDATE sessions SET leave_time = ? WHERE id = (SELECT id FROM sessions WHERE uuid = ? AND leave_time IS NULL ORDER BY join_time DESC LIMIT 1)")) {
@@ -158,7 +160,17 @@ public class PlayerDataManager {
                 }
             } catch (SQLException ignored) {
             }
-        });
+        };
+        // While closing, the connection is about to be closed: write inline so the last sessions are not lost.
+        if (closing) {
+            leaveWrite.run();
+            return;
+        }
+        try {
+            CompletableFuture.runAsync(leaveWrite);
+        } catch (RuntimeException ex) {
+            leaveWrite.run();
+        }
     }
 
     public PlayerInfo getPlayerInfo(String uuidOrName) {
@@ -200,6 +212,21 @@ public class PlayerDataManager {
         } catch (SQLException ignored) {
         }
         return sessions;
+    }
+
+    public int getSessionCount(String uuid) {
+        try {
+            try (PreparedStatement stmt = connection.prepareStatement("SELECT COUNT(*) FROM sessions WHERE uuid = ?")) {
+                stmt.setString(1, uuid);
+                try (ResultSet rs = stmt.executeQuery()) {
+                    if (rs.next()) {
+                        return rs.getInt(1);
+                    }
+                }
+            }
+        } catch (SQLException ignored) {
+        }
+        return 0;
     }
 
     public List<NoteInfo> getPlayerNotes(String uuid) {

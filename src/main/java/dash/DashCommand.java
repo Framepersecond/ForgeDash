@@ -29,7 +29,7 @@ public class DashCommand {
                 Commands.literal("dash")
                         .executes(ctx -> {
                             ctx.getSource().sendSuccess(() ->
-                                    Component.literal("Usage: /dash register [user] [rank] | /dash update | /dash port <port>"), false);
+                                    Component.literal("Usage: /dash register [user] [rank] | /dash update | /dash port <port> | /dash restart | /dash maintenance"), false);
                             return 1;
                         })
                         .then(Commands.literal("update")
@@ -49,6 +49,78 @@ public class DashCommand {
                                 .requires(DashCommand::canUseOwnerCommands)
                                 .then(Commands.argument("port", IntegerArgumentType.integer(1, 65535))
                                         .executes(DashCommand::handlePort)))
+                        .then(Commands.literal("api")
+                                .requires(DashCommand::canUseOwnerCommands)
+                                .executes(ctx -> printApi(ctx, dash.api.ApiKeyCommands.usage()))
+                                .then(Commands.literal("list")
+                                        .executes(ctx -> printApi(ctx,
+                                                dash.api.ApiKeyCommands.list(FabricDash.getApiKeyStore()))))
+                                .then(Commands.literal("revoke")
+                                        .then(Commands.argument("id", StringArgumentType.word())
+                                                .executes(ctx -> handleApiRevoke(ctx,
+                                                        StringArgumentType.getString(ctx, "id")))))
+                                .then(Commands.literal("create")
+                                        .then(Commands.argument("label", StringArgumentType.word())
+                                                .executes(ctx -> handleApiCreate(ctx,
+                                                        StringArgumentType.getString(ctx, "label"), "*", 0))
+                                                // string(): scope ids contain a colon (server:read), which word() refuses; quote them.
+                                                .then(Commands.argument("scopes", StringArgumentType.string())
+                                                        .executes(ctx -> handleApiCreate(ctx,
+                                                                StringArgumentType.getString(ctx, "label"),
+                                                                StringArgumentType.getString(ctx, "scopes"), 0))
+                                                        .then(Commands.argument("days", IntegerArgumentType.integer(0, 3650))
+                                                                .executes(ctx -> handleApiCreate(ctx,
+                                                                        StringArgumentType.getString(ctx, "label"),
+                                                                        StringArgumentType.getString(ctx, "scopes"),
+                                                                        IntegerArgumentType.getInteger(ctx, "days"))))))))
+                        // Lock-out recovery for two-step verification: console and owner-level senders only.
+                        .then(Commands.literal("2fa")
+                                .requires(DashCommand::canUseOwnerCommands)
+                                .executes(ctx -> handleTwoFactor(ctx, "", ""))
+                                .then(Commands.literal("status")
+                                        .executes(ctx -> handleTwoFactor(ctx, "status", "")))
+                                .then(Commands.literal("reset")
+                                        .then(Commands.argument("user", StringArgumentType.word())
+                                                .executes(ctx -> handleTwoFactor(ctx, "reset",
+                                                        StringArgumentType.getString(ctx, "user")))))
+                                .then(Commands.literal("reset-all")
+                                        .executes(ctx -> handleTwoFactor(ctx, "reset-all", "")))
+                                .then(Commands.literal("policy")
+                                        .then(Commands.literal("off")
+                                                .executes(ctx -> handleTwoFactor(ctx, "policy", "off")))))
+                        // Operations (Wave 3): restart countdown and schedule, maintenance mode, offsite backups, update manager.
+                        .then(Commands.literal("restart")
+                                .requires(DashCommand::canUseOwnerCommands)
+                                .executes(ctx -> handleOps(ctx, "restart", ""))
+                                .then(Commands.argument("args", StringArgumentType.greedyString())
+                                        .executes(ctx -> handleOps(ctx, "restart", StringArgumentType.getString(ctx, "args")))))
+                        .then(Commands.literal("maintenance")
+                                .requires(DashCommand::canUseOwnerCommands)
+                                .executes(ctx -> handleOps(ctx, "maintenance", ""))
+                                .then(Commands.argument("args", StringArgumentType.greedyString())
+                                        .executes(ctx -> handleOps(ctx, "maintenance", StringArgumentType.getString(ctx, "args")))))
+                        .then(Commands.literal("offsite")
+                                .requires(DashCommand::canUseOwnerCommands)
+                                .executes(ctx -> handleOps(ctx, "offsite", ""))
+                                .then(Commands.argument("args", StringArgumentType.greedyString())
+                                        .executes(ctx -> handleOps(ctx, "offsite", StringArgumentType.getString(ctx, "args")))))
+                        .then(Commands.literal("updates")
+                                .requires(DashCommand::canUseOwnerCommands)
+                                .executes(ctx -> handleOps(ctx, "updates", ""))
+                                .then(Commands.argument("args", StringArgumentType.greedyString())
+                                        .executes(ctx -> handleOps(ctx, "updates", StringArgumentType.getString(ctx, "args")))))
+                        // The public website: where to find it (console and owners).
+                        .then(Commands.literal("site")
+                                .requires(DashCommand::canUseOwnerCommands)
+                                .executes(ctx -> handleOps(ctx, "site", "")))
+                        // Emergency switch for the panel IP allow-list: server console only (a locked-out admin always has it).
+                        .then(Commands.literal("allowlist")
+                                .requires(DashCommand::isConsoleSource)
+                                .executes(ctx -> handleAllowList(ctx, ""))
+                                .then(Commands.literal("status")
+                                        .executes(ctx -> handleAllowList(ctx, "status")))
+                                .then(Commands.literal("off")
+                                        .executes(ctx -> handleAllowList(ctx, "off"))))
                         .then(Commands.literal("register")
                                 .requires(DashCommand::canUseOwnerCommands)
                                 .executes(DashCommand::handleRegisterSelf)
@@ -59,6 +131,9 @@ public class DashCommand {
                                                         StringArgumentType.getString(ctx, "rank"))))))
         );
     }
+
+    private static final long REPORT_COOLDOWN_MILLIS = 5L * 60L * 1000L;
+    private static final java.util.Map<java.util.UUID, Long> REPORT_COOLDOWN = new java.util.concurrent.ConcurrentHashMap<>();
 
     private static int openPlayerReportPage(CommandContext<CommandSourceStack> ctx, boolean report, String target) {
         CommandSourceStack source = ctx.getSource();
@@ -71,13 +146,27 @@ public class DashCommand {
             source.sendFailure(Component.literal("Tickets are currently disabled.").withStyle(ChatFormatting.RED));
             return 0;
         }
+        // Anyone can run this command, so it is rate limited per player (every link is an open credential).
+        long now = System.currentTimeMillis();
+        Long lastReport = REPORT_COOLDOWN.get(player.getUUID());
+        if (lastReport != null && now - lastReport < REPORT_COOLDOWN_MILLIS) {
+            long wait = (REPORT_COOLDOWN_MILLIS - (now - lastReport) + 999L) / 1000L;
+            source.sendFailure(Component.literal("Please wait " + wait + " seconds before opening another report page.")
+                    .withStyle(ChatFormatting.RED));
+            return 0;
+        }
         String name = player.getName().getString();
+        if (target != null && !target.isEmpty() && !dash.security.InputRules.isPlayerName(target)) {
+            target = "";
+        }
         PublicReportLinks.CreatedLink link = PublicReportLinks.create(FabricDash.getDataDir(), name, 30,
                 target == null ? "" : target, report ? "player" : "other");
         if (!link.success()) {
-            source.sendFailure(Component.literal("The secure report page could not be created.").withStyle(ChatFormatting.RED));
+            source.sendFailure(Component.literal(link.reason() == null || link.reason().isBlank()
+                    ? "The secure report page could not be created." : link.reason()).withStyle(ChatFormatting.RED));
             return 0;
         }
+        REPORT_COOLDOWN.put(player.getUUID(), now);
         String reportUrl = SetupNotifier.buildReportUrlStatic(FabricDash.getConfig(), link.token());
         if (reportUrl.isBlank()) {
             source.sendFailure(Component.literal(
@@ -309,7 +398,156 @@ public class DashCommand {
         return 1;
     }
 
+    /** The server console only: no entity, not a command block or rcon (the console's source is named "Server"). */
+    private static boolean isConsoleSource(CommandSourceStack source) {
+        return source.getEntity() == null && "Server".equals(source.getTextName());
+    }
+
+    private static int say(CommandContext<CommandSourceStack> ctx, String text) {
+        ctx.getSource().sendSuccess(() -> Component.literal(text), false);
+        return 1;
+    }
+
+    /**
+     * {@code /dash restart|maintenance|offsite|updates ...}: console and owner-level senders (like {@code /dash api}); the
+     * subcommands are the ones of the Paper plugin. The update manager can only change things from the server console.
+     */
+    private static int handleOps(CommandContext<CommandSourceStack> ctx, String which, String argLine) {
+        CommandSourceStack source = ctx.getSource();
+        String actor = source.getEntity() == null ? "console" : source.getTextName();
+        String[] rest = argLine == null || argLine.isBlank() ? new String[0] : argLine.trim().split("\\s+");
+        List<String> lines;
+        try {
+            switch (which) {
+                case "restart" -> lines = dash.restart.RestartConsole.run(dash.restart.RestartEngine.Holder.current(), actor, rest);
+                case "maintenance" -> lines = dash.maintenance.MaintenanceConsole.run(dash.maintenance.MaintenanceEngine.Holder.current(), actor, rest);
+                case "updates" -> lines = dash.update.UpdateConsole.run(rest, isConsoleSource(source));
+                case "site" -> lines = dash.community.PublicSiteUi.consoleLines(dash.feature.PublicSite.any());
+                default -> lines = offsite(actor, rest.length > 0 ? rest[0].toLowerCase(Locale.ROOT) : "");
+            }
+        } catch (RuntimeException ex) {
+            source.sendFailure(Component.literal("Failed: " + ex.getMessage()).withStyle(ChatFormatting.RED));
+            return 0;
+        }
+        for (String line : lines) {
+            say(ctx, line);
+        }
+        return 1;
+    }
+
+    private static List<String> offsite(String actor, String action) {
+        dash.offsite.OffsiteService service = dash.offsite.OffsiteService.Holder.current();
+        if (service == null) {
+            return List.of("Offsite backups are not running (the web panel is off).");
+        }
+        String who = "console:" + actor;
+        return switch (action) {
+            case "status" -> service.statusLines();
+            case "upload-now" -> List.of(service.uploadNow(who).message());
+            case "test" -> List.of(service.testNow(who).message());
+            default -> List.of("Usage: /dash offsite status | upload-now | test");
+        };
+    }
+
+    /** {@code /dash allowlist off | status}: console only; switching off keeps the list and is audited. */
+    private static int handleAllowList(CommandContext<CommandSourceStack> ctx, String action) {
+        CommandSourceStack source = ctx.getSource();
+        if (!isConsoleSource(source)) {
+            source.sendFailure(Component.literal("Only the server console can use /dash allowlist.").withStyle(ChatFormatting.RED));
+            return 0;
+        }
+        dash.access.PanelAccess access = dash.access.PanelAccess.Holder.current();
+        switch (action) {
+            case "status" -> say(ctx, "Panel " + access.describe()
+                    + (dash.access.PanelAccess.Holder.installed() ? "" : " (the panel is not running)") + ". The console is never affected.");
+            case "off" -> {
+                try {
+                    boolean changed;
+                    if (dash.access.PanelAccess.Holder.installed()) {
+                        changed = access.disable();
+                    } else {
+                        FabricConfig config = FabricDash.getConfig();
+                        changed = config.getBoolean("features.ip-allowlist.enabled", false);
+                        config.set("features.ip-allowlist.enabled", false);
+                        config.save();
+                    }
+                    WebActionLogger.log("IP_ALLOWLIST_DISABLED_CONSOLE", "was_enabled=" + changed + " by=console:" + source.getTextName(),
+                            "console", null);
+                    say(ctx, changed ? "The panel IP allow-list is now OFF (the list is kept). Everybody can reach the login page again."
+                            : "The panel IP allow-list was already off.");
+                } catch (Exception ex) {
+                    source.sendFailure(Component.literal("Failed: " + ex.getMessage()).withStyle(ChatFormatting.RED));
+                    return 0;
+                }
+            }
+            default -> say(ctx, "Usage: /dash allowlist off | status");
+        }
+        return 1;
+    }
+
+    /** {@code /dash 2fa status | reset <user> | reset-all | policy off} (console and owner-level senders). */
+    private static int handleTwoFactor(CommandContext<CommandSourceStack> ctx, String action, String arg) {
+        CommandSourceStack source = ctx.getSource();
+        if (!canUseOwnerCommands(source)) {
+            source.sendFailure(Component.literal("Only OPs can manage two-step verification.").withStyle(ChatFormatting.RED));
+            return 0;
+        }
+        dash.mfa.TwoFactorService service = dash.mfa.TwoFactorService.forDir(FabricDash.getDataDir());
+        String actor = source.getTextName();
+        try {
+            switch (action) {
+                case "status" -> say(ctx, "2FA store " + (service.usable() ? "ok" : "UNREADABLE (" + service.loadProblem() + ")")
+                        + ", policy " + service.policy().mode() + ", " + service.usersWithMethod().size() + " account(s) with a second factor.");
+                case "reset" -> say(ctx, service.adminReset(arg, "console:" + actor, null)
+                        ? "Removed the second factors of " + arg + "." : "That user has no second factor.");
+                case "reset-all" -> {
+                    String moved = service.resetAll("console:" + actor);
+                    say(ctx, "The 2FA store was reset" + (moved == null ? "." : " (old file kept as " + moved + ")."));
+                }
+                case "policy" -> {
+                    service.setPolicy(dash.mfa.TwoFactorPolicy.OFF, "console:" + actor, null);
+                    say(ctx, "The two-step verification requirement is switched off.");
+                }
+                default -> say(ctx, "Usage: /dash 2fa status | reset <user> | reset-all | policy off");
+            }
+        } catch (java.io.IOException | RuntimeException ex) {
+            source.sendFailure(Component.literal("Failed: " + ex.getMessage()).withStyle(ChatFormatting.RED));
+            return 0;
+        }
+        return 1;
+    }
+
     private static boolean canUseOwnerCommands(CommandSourceStack source) {
         return source.getEntity() == null || source.permissions().hasPermission(Permissions.COMMANDS_OWNER);
     }
+
+    /**
+     * {@code /dash api create|list|revoke} -- administration for the read-only
+     * HTTP API, restricted to owner-level senders. A freshly issued token is
+     * never printed here; {@link dash.api.ApiKeyCommands} writes it to an
+     * owner-only file so it cannot end up in latest.log.
+     */
+    private static int printApi(CommandContext<CommandSourceStack> ctx, List<String> lines) {
+        for (String line : lines) {
+            ctx.getSource().sendSuccess(() -> Component.literal(line), false);
+        }
+        return 1;
+    }
+
+    private static int handleApiCreate(CommandContext<CommandSourceStack> ctx,
+                                       String label, String scopes, int days) {
+        List<String> output = dash.api.ApiKeyCommands.create(
+                FabricDash.getApiKeyStore(), FabricDash.getDataDir(), label, scopes, days);
+        WebActionLogger.log("api.key.create",
+                "label=" + label + " scopes=" + scopes + " days=" + days
+                        + " by=" + ctx.getSource().getTextName());
+        return printApi(ctx, output);
+    }
+
+    private static int handleApiRevoke(CommandContext<CommandSourceStack> ctx, String id) {
+        List<String> output = dash.api.ApiKeyCommands.revoke(FabricDash.getApiKeyStore(), id);
+        WebActionLogger.log("api.key.revoke", "id=" + id + " by=" + ctx.getSource().getTextName());
+        return printApi(ctx, output);
+    }
+
 }

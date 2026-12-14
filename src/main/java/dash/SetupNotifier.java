@@ -146,6 +146,10 @@ public class SetupNotifier {
     public static String buildReportUrlStatic(FabricConfig config, String token) {
         boolean sslEnabled = config.getBoolean("ssl-enabled", config.getBoolean("ssl.enabled", false));
         String explicit = config.getString("report-url", "").trim();
+        String viaSite = dash.community.SupportModule.reportUrlBase();
+        if (explicit.isBlank() && (viaSite.startsWith("http://") || viaSite.startsWith("https://"))) {
+            return viaSite + "?token=" + token; // the public website address (public-site.base-url) and the live report path
+        }
         String base;
         if (!explicit.isBlank()) {
             base = normalizePublicBaseUrl(explicit, true);
@@ -159,7 +163,7 @@ public class SetupNotifier {
             base = "http://" + addPortWhenRequired(host, FabricDash.getWebPort(), false);
         }
         while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
-        return base + "/report?token=" + token;
+        return base + dash.community.SupportModule.reportPath() + "?token=" + token;
     }
 
     private static String addPortWhenRequired(String host, int port, boolean sslEnabled) {

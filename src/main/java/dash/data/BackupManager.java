@@ -31,6 +31,10 @@ public class BackupManager {
     });
     private ScheduledFuture<?> scheduledTask;
     private int scheduleHours = 0;
+    private final java.util.concurrent.atomic.AtomicBoolean backupRunning = new java.util.concurrent.atomic.AtomicBoolean();
+    private volatile long lastBackupFinishedAt = 0L;
+    private final java.util.concurrent.atomic.AtomicInteger activeWriters = new java.util.concurrent.atomic.AtomicInteger();
+    private static final long MIN_MANUAL_INTERVAL_MILLIS = 60_000L;
 
     public BackupManager(Path dataFolder, Path serverRoot, FabricConfig config) {
         this.dataFolder = dataFolder;
@@ -82,14 +86,55 @@ public class BackupManager {
         return scheduleHours;
     }
 
+    /**
+     * Starts a backup on the backup worker. Only one backup runs at a time and manual requests are spaced one minute
+     * apart: a loop of requests must not be able to rotate every real restore point away.
+     */
     public CompletableFuture<BackupResult> createBackupAsync() {
         if (executor.isShutdown()) {
             return CompletableFuture.failedFuture(new IllegalStateException("Backup service is stopped."));
         }
-        return CompletableFuture.supplyAsync(this::createBackup, executor);
+        CompletableFuture<BackupResult> future = new CompletableFuture<>();
+        if (System.currentTimeMillis() - lastBackupFinishedAt < MIN_MANUAL_INTERVAL_MILLIS) {
+            future.complete(new BackupResult(false, null, 0, "A backup finished less than a minute ago. Try again shortly."));
+            return future;
+        }
+        if (!backupRunning.compareAndSet(false, true)) {
+            future.complete(new BackupResult(false, null, 0, "A backup is already running."));
+            return future;
+        }
+        try {
+            executor.execute(() -> {
+                try {
+                    future.complete(createBackup());
+                } catch (Throwable error) {
+                    future.completeExceptionally(error);
+                } finally {
+                    backupRunning.set(false);
+                }
+            });
+        } catch (Throwable error) {
+            backupRunning.set(false);
+            future.completeExceptionally(error);
+        }
+        return future;
     }
 
-    public synchronized BackupResult createBackup() {
+    /** True while a backup archive is being written or restored; the Autopilot skips its evaluation meanwhile. */
+    public boolean isBusy() {
+        return backupRunning.get() || activeWriters.get() > 0;
+    }
+
+    public BackupResult createBackup() {
+        activeWriters.incrementAndGet();
+        try {
+            return writeBackup();
+        } finally {
+            activeWriters.decrementAndGet();
+        }
+    }
+
+    private synchronized BackupResult writeBackup() {
         String timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss-SSS"));
         String fileName = "backup_" + timestamp + ".zip";
         Path backupRoot = backupDir.toPath().toAbsolutePath().normalize();
@@ -125,6 +170,7 @@ public class BackupManager {
             verifyBackupArchive(archive, entriesWritten);
             int maxBackups = Math.max(1, config.getInt("backups.max-backups", 10));
             cleanOldBackups(maxBackups);
+            lastBackupFinishedAt = System.currentTimeMillis();
             return new BackupResult(true, fileName, Files.size(archive), null);
         } catch (Exception e) {
             try {
@@ -171,7 +217,8 @@ public class BackupManager {
             ZipOutputStream output) throws IOException {
         Path normalized = source.toAbsolutePath().normalize();
         if (normalized.startsWith(backupRoot) || Files.isSymbolicLink(normalized)
-                || !Files.exists(normalized, LinkOption.NOFOLLOW_LINKS)) {
+                || !Files.exists(normalized, LinkOption.NOFOLLOW_LINKS)
+                || isPanelDataFolder(normalized)) {
             return 0;
         }
         if (Files.isDirectory(normalized, LinkOption.NOFOLLOW_LINKS)) {
@@ -192,6 +239,22 @@ public class BackupManager {
         Files.copy(normalized, output);
         output.closeEntry();
         return 1;
+    }
+
+    /**
+     * The panel's own data folder ({@code config/forgedash} or {@code config/fabricdash}) holds password hashes,
+     * the bridge secret, sessions and databases. Server backups can be downloaded through the web panel, so they
+     * must never contain it.
+     */
+    private static boolean isPanelDataFolder(Path dir) {
+        Path name = dir.getFileName();
+        Path parent = dir.getParent();
+        if (name == null || parent == null || parent.getFileName() == null
+                || !parent.getFileName().toString().equalsIgnoreCase("config")) {
+            return false;
+        }
+        String folder = name.toString().toLowerCase(java.util.Locale.ROOT);
+        return folder.equals("forgedash") || folder.equals("fabricdash") || folder.equals("dash");
     }
 
     private static boolean skipBackupFile(Path file) {
@@ -230,7 +293,19 @@ public class BackupManager {
 
         Arrays.sort(backups, Comparator.comparingLong(File::lastModified).reversed());
 
+        // Rotation must never leave only very recent copies: the newest backup older than a day is kept as well.
+        File oldestSafe = null;
+        long dayAgo = System.currentTimeMillis() - 24L * 60L * 60L * 1000L;
+        for (File backup : backups) {
+            if (backup.lastModified() < dayAgo) {
+                oldestSafe = backup;
+                break;
+            }
+        }
         for (int i = keep; i < backups.length; i++) {
+            if (backups[i].equals(oldestSafe)) {
+                continue;
+            }
             backups[i].delete();
         }
     }
@@ -269,11 +344,21 @@ public class BackupManager {
     }
 
     public File getBackupFile(String name) {
-        if (name.contains("..") || name.contains("/") || name.contains("\\")) {
+        // Only archives this manager creates: "backup_<timestamp>.zip". An empty name, ".", partial files or device
+        // names must not resolve to anything.
+        if (name == null || !name.matches("backup_[0-9A-Za-z_-]{1,60}\\.zip")) {
             return null;
         }
         File file = new File(backupDir, name);
-        return file.exists() ? file : null;
+        try {
+            if (!Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS)
+                    || !file.getCanonicalFile().toPath().startsWith(backupDir.getCanonicalFile().toPath())) {
+                return null;
+            }
+        } catch (IOException ex) {
+            return null;
+        }
+        return file;
     }
 
     public boolean deleteBackup(String name) {
@@ -282,6 +367,15 @@ public class BackupManager {
     }
 
     public boolean restoreBackup(String name) {
+        activeWriters.incrementAndGet();
+        try {
+            return restoreBackupInternal(name);
+        } finally {
+            activeWriters.decrementAndGet();
+        }
+    }
+
+    private boolean restoreBackupInternal(String name) {
         File backup = getBackupFile(name);
         if (backup == null || Files.isSymbolicLink(backup.toPath()))
             return false;
