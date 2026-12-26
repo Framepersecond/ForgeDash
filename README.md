@@ -1,13 +1,22 @@
 # ForgeDash
 
-**Version 5.0 - Material 3 Expressive interface and full language support**
+**Version 5.1 - Minecraft 26.4, Spigot and CraftBukkit, guided setup**
 
 ForgeDash is the NeoForge edition of Dash. It unifies live operations, player care, Guardian, files, verified backups, mod maintenance and evidence-driven recovery in one self-hosted interface.
 
-[![Version](https://img.shields.io/badge/version-5.0.0-22d3ee)](#release-status)
+[![Version](https://img.shields.io/badge/version-5.1.0-22d3ee)](#release-status)
 [![Loader](https://img.shields.io/badge/loader-NeoForge-f97316)](#requirements)
-[![Minecraft](https://img.shields.io/badge/Minecraft-1.21.x%20%7C%2026.2%20%7C%2026.3-22c55e)](#requirements)
+[![Minecraft](https://img.shields.io/badge/Minecraft-1.21.x%20%7C%2026.2%20%7C%2026.3%20%7C%2026.4-22c55e)](#requirements)
 [![Java](https://img.shields.io/badge/Java-21%20%7C%2025-f97316)](#requirements)
+
+## New in 5.1
+
+- **Minecraft 26.4 and 26.4.1** for Paper, Spigot, CraftBukkit, Purpur, Fabric and NeoForge
+- **Spigot and CraftBukkit**: every Dash module works there, not only on Paper
+- **Guided setup**: a "Set up" button leads you through a page step by step, as often as you like, and the [documentation](https://github.com/Framepersecond/Dash/tree/main/docs) explains the rest
+- **Players and entities**: slot and item editor, attributes, health and hunger, entity list with map and cleanup
+- **Your panel**: grouped navigation, themes, dashboard editor, all game rules and your own switches
+- **All 14 languages** are translated
 
 ## New in 5.0
 
@@ -93,10 +102,11 @@ Shadow Boot works on isolated copies, dependency views understand NeoForge artif
 - **4.4:** ports ForgeDash to Minecraft 26.2, Java 25 and NeoForge 26.2.0.72; Operations is removed in favor of Intelligence.
 - **4.5:** adds Dash AI and restores native, tested artifacts for every Minecraft 1.21 patch plus 26.2 with version-specific NeoForge metadata and compatibility adapters.
 - **4.5.1:** adds a native Minecraft 26.3 artifact built against NeoForge 26.3.0.3-beta, the newest published 26.3 build.
+- **5.1:** adds native Minecraft 26.4 and 26.4.1 artifacts, the guided setup and the player and entity tools.
 
 ## Installation
 
-1. Put the JAR matching the server's exact Minecraft version in the `mods` folder, for example `forgedash-mc1.21.8-5.0.0.jar` or `forgedash-mc26.3-5.0.0.jar`.
+1. Put the JAR matching the server's exact Minecraft version in the `mods` folder, for example `forgedash-mc1.21.8-5.1.0.jar` or `forgedash-mc26.3-5.1.0.jar`.
 2. Restart the server once.
 3. Run `/dash register` as an operator.
 4. Open the one-time setup URL and create the first web admin.
@@ -132,14 +142,16 @@ Use TLS or a trusted reverse proxy and restrict the panel to staff.
 ## Requirements
 
 - Minecraft 1.21 through 1.21.11 with the matching `mc1.21.x` artifact and Java 21.
-- Minecraft 26.2 with `forgedash-mc26.2-5.0.0.jar`, NeoForge 26.2.x and Java 25.
-- Minecraft 26.3 with `forgedash-mc26.3-5.0.0.jar`, NeoForge 26.3.0.3-beta (no stable 26.3 build published yet) and Java 25.
+- Minecraft 26.2 with `forgedash-mc26.2-5.1.0.jar`, NeoForge 26.2.x and Java 25.
+- Minecraft 26.3 with `forgedash-mc26.3-5.1.0.jar`, NeoForge 26.3.0.3-beta (no stable 26.3 build published yet) and Java 25.
+- Minecraft 26.4 and 26.4.1 with `forgedash-mc26.4-5.1.0.jar` or `forgedash-mc26.4.1-5.1.0.jar`, NeoForge 26.4.x beta (no stable 26.4 build published yet) and Java 25.
+- Minecraft 26.4 and 26.4.1 with `forgedash-mc26.4-5.1.0.jar` or `forgedash-mc26.4.1-5.1.0.jar`, NeoForge 26.4.0.34-beta or 26.4.1.5-beta (only betas exist so far) and Java 25.
 - Use the exact artifact for the Minecraft patch. ForgeDash deliberately does not claim one binary across incompatible Minecraft namespaces.
 
 Build one target with `./gradlew build -Pdash_target=1.21.8`, or build and test the complete matrix on Windows with `./build-all-targets.ps1`.
 
 ## Release Status
 
-Current release: **ForgeDash 5.0.0**
+Current release: **ForgeDash 5.1.0**
 
-See [RELEASE_NOTES.md](./RELEASE_NOTES.md), [GITHUB_RELEASE_4.5.md](./GITHUB_RELEASE_4.5.md) and [MODRINTH_README.md](./MODRINTH_README.md).
+See [RELEASE_NOTES.md](./RELEASE_NOTES.md) and the [releases](https://github.com/Framepersecond/ForgeDash/releases).

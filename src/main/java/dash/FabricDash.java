@@ -276,7 +276,7 @@ public class FabricDash {
         // The internal Dash AI is gone: remove its stored provider key once (and leave one audit line).
         java.util.List<String> removedAiFiles = dash.mcp.LegacyAiCleanup.removeProviderSecrets(getDataDir());
         if (!removedAiFiles.isEmpty()) {
-            WebActionLogger.log("AI_REMOVED", dash.mcp.LegacyAiCleanup.auditDetail(removedAiFiles));
+            WebActionLogger.log("AI_REMOVED", dash.mcp.LegacyAiCleanup.auditDetail(removedAiFiles, getDataDir()));
         }
         if (config.getSectionKeys("features").contains("ai")) {
             config.set("features.ai", null);
@@ -378,13 +378,7 @@ public class FabricDash {
     }
 
     private void logStartupBetaBanner() {
-        LOGGER.info("=======================");
-        LOGGER.info(" 222222         11     ");
-        LOGGER.info("      22       111     ");
-        LOGGER.info("  22222   ..    11     ");
-        LOGGER.info(" 22       ..    11     ");
-        LOGGER.info(" 2222222      111111   ");
-        LOGGER.info("=======================");
+        StartupBanner.lines(dash.web.HtmlTemplate.dashVersion()).forEach(line -> LOGGER.info(line));
     }
 
     private void setDefaultIfAbsent(String path, String value) {
