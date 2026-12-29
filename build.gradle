@@ -97,10 +97,14 @@ if (dashTargetName.startsWith('1.21') && dashTargetName != '1.21.11') {
                         .replace('import net.minecraft.resources.Identifier;', 'import net.minecraft.resources.ResourceLocation;')
                         .replace('import net.minecraft.world.level.gamerules.GameRule;', 'import net.minecraft.world.level.GameRules;')
                         .replace('import net.minecraft.world.level.gamerules.GameRules;', '')
+                        .replace('import net.minecraft.world.inventory.ContainerInput;', 'import net.minecraft.world.inventory.ClickType;')
+                        .replace('ContainerInput actionType', 'ClickType actionType')
                         .replace('import net.minecraft.server.permissions.Permissions;', '')
                         .replace('source.permissions().hasPermission(Permissions.COMMANDS_OWNER)', 'source.hasPermission(4)')
                         .replace('player.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER)', 'player.hasPermissions(2)')
                         .replace('.dimension().identifier()', '.dimension().location()')
+                        .replace('Identifier id2', 'ResourceLocation id2')
+                        .replace('.getDefaultClockTime()', '.getDayTime()')
                         .replace('import net.minecraft.world.entity.animal.equine.AbstractHorse;', 'import net.minecraft.world.entity.animal.horse.AbstractHorse;')
                         .replace('import net.minecraft.world.entity.animal.golem.IronGolem;', 'import net.minecraft.world.entity.animal.IronGolem;')
                         .replace('import net.minecraft.world.entity.npc.villager.Villager', 'import net.minecraft.world.entity.npc.Villager')
@@ -124,6 +128,7 @@ if (dashTargetName.startsWith('1.21') && dashTargetName != '1.21.11') {
                             .replace('new ClickEvent.OpenUrl(URI.create(reportUrl))', 'new ClickEvent(ClickEvent.Action.OPEN_URL, reportUrl)')
                             .replace('new ClickEvent.OpenUrl(URI.create(linkUrl))', 'new ClickEvent(ClickEvent.Action.OPEN_URL, linkUrl)')
                             .replace('new ClickEvent.SuggestCommand(suggestion)', 'new ClickEvent(ClickEvent.Action.SUGGEST_COMMAND, suggestion)')
+                            .replace('player.getRespawnConfig()', 'player.getRespawnPosition()')
                             .replace('new HoverEvent.ShowText(hoverText)', 'new HoverEvent(HoverEvent.Action.SHOW_TEXT, hoverText)')
                             .replace('new HoverEvent.ShowText(render(seg.hover()))', 'new HoverEvent(HoverEvent.Action.SHOW_TEXT, render(seg.hover()))')
                             .replace('new ClickEvent.OpenUrl(URI.create(v))', 'new ClickEvent(ClickEvent.Action.OPEN_URL, URI.create(v).toString())')
@@ -164,6 +169,10 @@ if (dashTargetName.startsWith('1.21') && dashTargetName != '1.21.11') {
                 }
             }
 
+            filesMatching('dash/ModModulePlatform.java') {
+                filter { String line -> line.replace('Set.of(), yaw, pitch, true)', 'Set.of(), yaw, pitch)') }
+            }
+
             filesMatching('dash/FreezeManager.java') {
                 filter { String line ->
                     if (line.trim() == 'java.util.Set.of(),') return ''
@@ -185,6 +194,11 @@ if (dashTargetName in ['1.21.11', '26.1', '26.1.1']) {
         from('src/main/java')
         into(legacyCompatSources)
         filteringCharset = 'UTF-8'
+        if (dashTargetName == '1.21.11') {
+            filesMatching('dash/ModModulePlatform.java') {
+                filter { String line -> line.replace('.getDefaultClockTime()', '.getDayTime()').replace('import net.minecraft.world.inventory.ContainerInput;', 'import net.minecraft.world.inventory.ClickType;').replace('ContainerInput actionType', 'ClickType actionType') }
+            }
+        }
         filesMatching('dash/GuardianForgeEvents.java') {
             filter { String line ->
                 line
@@ -275,7 +289,10 @@ if (dashTargetName.startsWith('26.4')) {
     // Minecraft 26.4 split the command dispatcher into a parse and a suggestion tree and moved the registries into the parse context.
     def generate264CompatSources = tasks.register('generate264CompatSources', Sync) {
         inputs.file('build.gradle')
-        from('src/main/java')
+        from('src/main/java') {
+            exclude 'dash/ModCommandTree.java', 'dash/mixin/ModuleNamesMixin.java'
+        }
+        from('src/compat264/java')
         into(legacyCompatSources)
         filteringCharset = 'UTF-8'
         filesMatching('**/*.java') {

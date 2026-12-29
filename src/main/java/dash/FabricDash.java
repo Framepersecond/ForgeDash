@@ -172,6 +172,7 @@ public class FabricDash {
 
     private void onServerTick(ServerTickEvent.Post event) {
         FreezeManager.handleTick(event.getServer());
+        ModModulePlatform.serverTick();
     }
 
     private void onPlayerJoin(PlayerEvent.PlayerLoggedInEvent event) {
@@ -189,17 +190,16 @@ public class FabricDash {
     /** Chat moderation: NeoForge lets the listener cancel the message and rewrite its text. */
     private void onChat(net.neoforged.neoforge.event.ServerChatEvent event) {
         ModChatModeration moderation = ModOperations.chatModeration();
-        if (moderation == null) {
-            return;
-        }
         String text = event.getRawText();
-        dash.chatmod.ChatEngine.Verdict verdict = moderation.check(event.getPlayer(), text, false);
-        if (verdict == null) {
+        dash.chatmod.ChatEngine.Verdict verdict = moderation == null ? null : moderation.check(event.getPlayer(), text, false);
+        if (verdict != null && !verdict.allowed()) {
+            event.setCanceled(true);
             return;
         }
-        if (!verdict.allowed()) {
+        boolean changed = verdict != null && verdict.changed(text);
+        if (ModModulePlatform.chat(event.getPlayer(), changed ? verdict.text() : text)) {
             event.setCanceled(true);
-        } else if (verdict.changed(text)) {
+        } else if (changed) {
             event.setMessage(ModChatModeration.literal(verdict.text()));
         }
     }
@@ -286,6 +286,7 @@ public class FabricDash {
         statsCollector = new StatsCollector();
         statsCollector.start();
 
+        dash.modules.ModulesModule.platform(tick -> new ModModulePlatform(minecraftServer, tick));
         webServer = new AdminWebServer(minecraftServer, webPort);
         webServer.start();
         // The Autopilot is optional: if it cannot start, the panel keeps running (the endpoints then answer 503).

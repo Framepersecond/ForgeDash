@@ -1,0 +1,18 @@
+{
+  "required": false,
+  "package": "dash.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "ModuleItemMixin",
+    "ModuleListMixin",
+    "ModuleLivingMixin",
+    "ModuleNamesMixin",
+    "ModulePlayerListMixin",
+    "ModuleServerMixin",
+    "ModuleServerPlayerMixin",
+    "ModuleTeleportMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
